@@ -1,0 +1,83 @@
+version: "3.9"
+
+services:
+  nginx:
+    container_name: nginx
+    image: nginx
+    restart: always
+    volumes:
+      - ./nginx_conf/default.conf:/etc/nginx/conf.d/default.conf
+      - ./nginx_conf/nginx.conf:/etc/nginx/nginx.conf
+    ports:
+      - "9000:80"
+
+  migrate:
+    image: faiver90/lesson:latest
+    restart: no
+    depends_on:
+      db:
+        condition: service_healthy
+    command: poetry run python manage.py migrate
+
+  web:
+    image: faiver90/lesson:latest
+    container_name: web
+    command: >
+      bash -c "
+      gunicorn project_school.asgi:application
+      --bind 0.0.0.0:8000
+      --worker-class uvicorn.workers.UvicornWorker
+      --workers 4"
+    expose:
+      - "8000"
+    volumes:
+      - ./src:/app/src
+      - ./project_school:/app/project_school
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  celery-worker:
+    image: faiver90/lesson:latest
+    container_name: celery_worker
+    restart: always
+    command: celery -A project_school.celery_app worker -l info --pool=solo
+    volumes:
+      - ./:/app
+    depends_on:
+      - db
+      - redis
+    environment:
+      - CELERY_BROKER_URL=${CELERY_BROKER_URL_WORKER}
+      - CELERY_RESULT_BACKEND=${CELERY_RESULT_BACKEND_WORKER}
+
+  db:
+    image: postgres:14-alpine
+    container_name: db
+    restart: always
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready", "-d", "${POSTGRES_DB}" ]
+      interval: 30s
+      timeout: 60s
+      retries: 5
+      start_period: 80s
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data/
+
+  redis:
+    image: redis:7
+    container_name: redis
+    restart: always
+    ports:
+      - "6379:6379"
+
+volumes:
+  postgres_data:
